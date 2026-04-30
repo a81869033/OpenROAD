@@ -158,23 +158,26 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
     if (!skip_vt_swap && resizer_->lib_data_->sorted_vt_categories.size() > 1) {
       move_sequence_.push_back(resizer_->vt_swap_speed_move_.get());
     }
+    // Try cheap pin swap before sizing - it doesn't grow area or slew
+    if (!skip_pin_swap) {
+      move_sequence_.push_back(resizer_->swap_pins_move_.get());
+    }
     // Always  have sizing
     move_sequence_.push_back(resizer_->size_up_move_.get());
     // Disabled by default for now
     if (!skip_size_down) {
       // move_sequence_.push_back(resizer_->size_down_move_.get());
     }
-    if (!skip_pin_swap) {
-      move_sequence_.push_back(resizer_->swap_pins_move_.get());
-    }
-    if (!skip_buffering) {
-      move_sequence_.push_back(resizer_->buffer_move_.get());
-    }
+    // Prefer gate cloning over generic buffering: cloning splits load without
+    // adding a series buffer delay/slew, so it improves TNS with smaller PERC.
     if (!skip_gate_cloning) {
       move_sequence_.push_back(resizer_->clone_move_.get());
     }
     if (!skip_buffering) {
       move_sequence_.push_back(resizer_->split_load_move_.get());
+    }
+    if (!skip_buffering) {
+      move_sequence_.push_back(resizer_->buffer_move_.get());
     }
   }
 
