@@ -742,6 +742,12 @@ bool RepairSetup::repairPath(sta::Path* path,
       sta::LibertyCell* drvr_cell
           = drvr_port ? drvr_port->libertyCell() : nullptr;
       const int fanout = this->fanout(drvr_vertex);
+      // Skip drivers with no fanout - cannot benefit from any repair move
+      // and processing them only consumes iteration budget while risking
+      // unnecessary slew-degrading buffer insertions elsewhere.
+      if (fanout <= 0) {
+        continue;
+      }
       debugPrint(logger_,
                  RSZ,
                  "repair_setup",
