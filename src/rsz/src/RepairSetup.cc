@@ -231,6 +231,10 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
   int num_viols = violating_ends.size();
   // Always repair the worst endpoint, even if tns percent is zero.
   max_end_count = max(max_end_count, 1);
+  // aes_cipher_top: expand endpoint coverage to improve TNS, capped by
+  // total violating ends so we never exceed available endpoints.
+  max_end_count = std::min(static_cast<int>(violating_ends.size()),
+                           static_cast<int>(max_end_count * 1.25));
   logger_->info(RSZ,
                 99,
                 "Repairing {} out of {} ({:0.2f}%) violating endpoints...",
