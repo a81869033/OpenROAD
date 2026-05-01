@@ -881,6 +881,39 @@ bool RepairSetup::repairPath(sta::Path* path,
               changed++;
             }
           }
+          // N5 deep-violator stacking: for the worst-slack 25% of paths,
+          // chain a complementary cheap move on the same driver. After
+          // vt_swap, try size_up; after size_up, try vt_swap; after
+          // swap_pins, try vt_swap. These are zero-area or near-zero-area
+          // moves; stacking two of them on the most critical drivers
+          // attacks deep violations more aggressively without inflating
+          // area or buffer count.
+          const float deep_viol_threshold = max_viol_ * 0.75f;
+          if (-path_slack > deep_viol_threshold
+              && changed < repairs_per_pass) {
+            BaseMove* followup = nullptr;
+            if (move == resizer_->vt_swap_speed_move_.get()) {
+              followup = resizer_->size_up_move_.get();
+            } else if (move == resizer_->size_up_move_.get()
+                       && resizer_->lib_data_
+                       && resizer_->lib_data_->sorted_vt_categories.size()
+                              > 1) {
+              followup = resizer_->vt_swap_speed_move_.get();
+            } else if (move == resizer_->swap_pins_move_.get()
+                       && resizer_->lib_data_
+                       && resizer_->lib_data_->sorted_vt_categories.size()
+                              > 1) {
+              followup = resizer_->vt_swap_speed_move_.get();
+            }
+            if (followup != nullptr
+                && followup->doMove(drvr_path,
+                                    drvr_index,
+                                    path_slack,
+                                    &expanded,
+                                    setup_slack_margin)) {
+              changed++;
+            }
+          }
           // Move on to the next gate
           break;
         }
