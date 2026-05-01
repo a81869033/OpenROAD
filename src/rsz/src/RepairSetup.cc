@@ -286,11 +286,19 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
     }
     sta::Slack prev_end_slack = end_slack;
     sta::Slack prev_worst_slack = worst_slack;
+    const sta::Slack initial_end_slack = end_slack;
+    bool stagnation_reset_used = false;
     int pass = 1;
     int decreasing_slack_passes = 0;
+    // Dynamic per-endpoint budget: deep violators get up to 1.5x passes,
+    // shallow ones get ~0.5x, freeing iteration budget for harder endpoints.
+    const float viol_range = (max_viol_ > 0.0f) ? max_viol_ : 1.0f;
+    const int ep_max_passes = std::max(
+        1,
+        static_cast<int>(max_passes * (0.5f + (-end_slack) / viol_range)));
     resizer_->journalBegin();
     bool journal_open = true;
-    while (pass <= max_passes) {
+    while (pass <= ep_max_passes) {
       opto_iteration++;
       if (verbose || opto_iteration == 1) {
         printProgress(opto_iteration, false, false, false, num_viols);
