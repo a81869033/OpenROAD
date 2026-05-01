@@ -271,7 +271,11 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
       move_sequence_.push_back(resizer_->swap_pins_move_.get());
     }
     int prepass_count = 0;
-    const int prepass_limit = std::min<int>(violating_ends.size(), 200);
+    // O1: extend VT-swap pre-pass coverage to ALL violating endpoints
+    // (previously capped at 200). nvdla_c has 500-1000 violators; absorbing
+    // free VT-swap TNS across the full set before heavy buffering frees more
+    // area budget for the deep violators that truly need it.
+    const int prepass_limit = static_cast<int>(violating_ends.size());
     for (const auto& end_original_slack : violating_ends) {
       if (prepass_count++ >= prepass_limit) {
         break;
