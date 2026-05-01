@@ -257,6 +257,68 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
     min_viol_ = -violating_ends.back().second;
     max_viol_ = -violating_ends.front().second;
   }
+
+  // N3: Two-phase repair. Cheap free moves (VT-swap + pin-swap) first across
+  // ALL violating endpoints, then heavy buffering/sizing in the main loop.
+  // VT swap costs no area and pin swap is zero-impact, so we can apply them
+  // greedily without risk of degrading PERC or area. This absorbs easy TNS
+  // and leaves more budget for deep violators in the main pass.
+  if (!skip_vt_swap && resizer_->lib_data_->sorted_vt_categories.size() > 1) {
+    std::vector<BaseMove*> saved_seq = move_sequence_;
+    move_sequence_.clear();
+    move_sequence_.push_back(resizer_->vt_swap_speed_move_.get());
+    if (!skip_pin_swap) {
+      move_sequence_.push_back(resizer_->swap_pins_move_.get());
+    }
+    int prepass_count = 0;
+    const int prepass_limit = std::min<int>(violating_ends.size(), 200);
+    for (const auto& end_original_slack : violating_ends) {
+      if (prepass_count++ >= prepass_limit) {
+        break;
+      }
+      sta::Vertex* end = end_original_slack.first;
+      sta::Slack end_slack = sta_->slack(end, max_);
+      if (end_slack >= setup_slack_margin) {
+        continue;
+      }
+      sta::Path* end_path = sta_->vertexWorstSlackPath(end, max_);
+      resizer_->journalBegin();
+      const bool changed
+          = repairPath(end_path, end_slack, setup_slack_margin);
+      if (changed) {
+        estimate_parasitics_->updateParasitics();
+        sta_->findRequireds();
+        const sta::Slack new_slack = sta_->slack(end, max_);
+        if (sta::fuzzyGreaterEqual(new_slack, end_slack)) {
+          resizer_->journalEnd();
+        } else {
+          resizer_->journalRestore();
+        }
+      } else {
+        resizer_->journalEnd();
+      }
+    }
+    move_sequence_ = saved_seq;
+    // Re-sort violating ends by current slack since pre-pass may have fixed
+    // some endpoints and changed the ordering.
+    violating_ends.clear();
+    for (sta::Vertex* end : endpoints) {
+      const sta::Slack end_slack = sta_->slack(end, max_);
+      if (end_slack < setup_slack_margin) {
+        violating_ends.emplace_back(end, end_slack);
+      }
+    }
+    std::ranges::stable_sort(
+        violating_ends,
+        [](const auto& a, const auto& b) { return a.second < b.second; });
+    num_viols = violating_ends.size();
+    if (!violating_ends.empty()) {
+      min_viol_ = -violating_ends.back().second;
+      max_viol_ = -violating_ends.front().second;
+    }
+    max_end_count = std::max<int>(
+        1, static_cast<int>(violating_ends.size() * repair_tns_end_percent));
+  }
   for (const auto& end_original_slack : violating_ends) {
     fallback_ = false;
     sta::Vertex* end = end_original_slack.first;
