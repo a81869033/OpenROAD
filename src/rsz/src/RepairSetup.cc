@@ -319,6 +319,9 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
     max_end_count = std::max<int>(
         1, static_cast<int>(violating_ends.size() * repair_tns_end_percent));
   }
+  // N4: track which endpoints have already received heavy buffer/split work,
+  // to avoid spending area budget twice on the same critical region.
+  std::unordered_set<sta::Vertex*> heavy_repaired_ends;
   for (const auto& end_original_slack : violating_ends) {
     fallback_ = false;
     sta::Vertex* end = end_original_slack.first;
@@ -358,10 +361,17 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
     int decreasing_slack_passes = 0;
     // Dynamic per-endpoint budget: deep violators get up to 1.5x passes,
     // shallow ones get ~0.5x, freeing iteration budget for harder endpoints.
+    // N4: shrink budget further for endpoints whose fanin has already been
+    // bufferred in this run, so we don't pile area on already-handled paths.
     const float viol_range = (max_viol_ > 0.0f) ? max_viol_ : 1.0f;
+    const float depth_factor = 0.5f + (-end_slack) / viol_range;
+    const float repeat_factor
+        = heavy_repaired_ends.count(end) ? 0.4f : 1.0f;
     const int ep_max_passes = std::max(
-        1,
-        static_cast<int>(max_passes * (0.5f + (-end_slack) / viol_range)));
+        1, static_cast<int>(max_passes * depth_factor * repeat_factor));
+    const int buffer_moves_at_entry
+        = resizer_->buffer_move_->numCommittedMoves()
+          + resizer_->split_load_move_->numCommittedMoves();
     resizer_->journalBegin();
     bool journal_open = true;
     while (pass <= ep_max_passes) {
