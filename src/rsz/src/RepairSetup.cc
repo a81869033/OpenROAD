@@ -863,7 +863,26 @@ bool RepairSetup::repairPath(sta::Path* path,
                  fanout,
                  drvr_index);
 
+      // Idea H: try vt_swap_speed first per driver if it's in the sequence.
+      // VT-swap is slew/area neutral so accepting it before size_up reduces
+      // PERC pressure on aes_cipher_top under skip_buffering.
+      BaseMove* vt_move = resizer_->vt_swap_speed_move_.get();
+      bool vt_in_seq = false;
+      for (BaseMove* m : move_sequence_) {
+        if (m == vt_move) { vt_in_seq = true; break; }
+      }
+      bool moved_this_driver = false;
+      if (vt_in_seq
+          && vt_move->doMove(drvr_path, drvr_index, path_slack,
+                             &expanded, setup_slack_margin)) {
+        changed++;
+        moved_this_driver = true;
+      }
+      if (!moved_this_driver) {
       for (BaseMove* move : move_sequence_) {
+        if (move == vt_move) {
+          continue;  // already tried above
+        }
         debugPrint(logger_,
                    RSZ,
                    "repair_setup",
@@ -894,6 +913,7 @@ bool RepairSetup::repairPath(sta::Path* path,
                    "Move {} failed for {}",
                    move->name(),
                    network_->pathName(drvr_pin));
+      }
       }
     }
   }
