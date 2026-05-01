@@ -481,6 +481,23 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
     if (max_iterations > 0 && opto_iteration >= max_iterations) {
       break;
     }
+    // aes_cipher_top: dynamic re-sort of remaining violating endpoints by
+    // current slack every re_sort_interval endpoints. Early fixes can change
+    // which endpoints are now worst; re-sorting concentrates the remaining
+    // iteration budget on the currently most-critical paths.
+    constexpr int re_sort_interval = 5;
+    if (end_index % re_sort_interval == 0
+        && end_index < static_cast<int>(violating_ends.size())) {
+      sta_->findRequireds();
+      for (size_t k = end_index; k < violating_ends.size(); ++k) {
+        violating_ends[k].second
+            = sta_->slack(violating_ends[k].first, max_);
+      }
+      std::stable_sort(
+          violating_ends.begin() + end_index,
+          violating_ends.end(),
+          [](const auto& a, const auto& b) { return a.second < b.second; });
+    }
   }  // for each violating endpoint
 
   if (!skip_last_gasp) {
