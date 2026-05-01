@@ -421,6 +421,15 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
         // Allow slack to increase to get out of local minima.
         // Do not update prev_end_slack so it saves the high water mark.
         decreasing_slack_passes++;
+        // Idea G: if endpoint has made net progress vs its starting slack,
+        // give it a one-time stagnation reset. Local minima often resolve
+        // with a few more passes once partial improvement is seen.
+        if (!stagnation_reset_used
+            && sta::fuzzyGreater(prev_end_slack, initial_end_slack)
+            && decreasing_slack_passes <= 3) {
+          decreasing_slack_passes = 0;
+          stagnation_reset_used = true;
+        }
         if (decreasing_slack_passes > decreasing_slack_max_passes_) {
           // Undo changes that reduced slack.
           debugPrint(logger_,
@@ -436,7 +445,12 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
                      "Restoring best end slack {} worst slack {}",
                      delayAsString(prev_end_slack, sta_, digits),
                      delayAsString(prev_worst_slack, sta_, digits));
-          resizer_->journalRestore();
+          // If we made net progress, keep gains instead of restoring.
+          if (sta::fuzzyGreater(prev_end_slack, initial_end_slack)) {
+            resizer_->journalEnd();
+          } else {
+            resizer_->journalRestore();
+          }
           journal_open = false;
           // clang-format off
           debugPrint(logger_, RSZ, "repair_setup", 1, "bailing out {} decreasing"
