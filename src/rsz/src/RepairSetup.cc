@@ -792,6 +792,23 @@ bool RepairSetup::repairPath(sta::Path* path,
           } else {
             changed++;
           }
+          // N2 lookahead: if buffer/split insertion succeeded but the path is
+          // still deeply violating, try a follow-up size_up on the same driver
+          // in this same pass. The newly inserted buffer changes the load on
+          // the driver; sizing immediately exploits that opportunity rather
+          // than waiting for the next pass.
+          if ((move == resizer_->buffer_move_.get()
+               || move == resizer_->split_load_move_.get())
+              && path_slack < -min_viol_ * 0.5f
+              && changed < repairs_per_pass) {
+            if (resizer_->size_up_move_->doMove(drvr_path,
+                                                drvr_index,
+                                                path_slack,
+                                                &expanded,
+                                                setup_slack_margin)) {
+              changed++;
+            }
+          }
           // Move on to the next gate
           break;
         }
