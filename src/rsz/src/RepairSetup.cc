@@ -253,6 +253,63 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
     min_viol_ = -violating_ends.back().second;
     max_viol_ = -violating_ends.front().second;
   }
+
+  // N3 VT-sweep pre-pass: absorb easy TNS via VT swap only before the main
+  // loop consumes the scarce 2% buffer budget. Buffer / split moves are
+  // disabled here so we don't burn budget on shallow violators.
+  if (!skip_vt_swap && resizer_->lib_data_->sorted_vt_categories.size() > 1) {
+    std::vector<BaseMove*> saved_sequence = move_sequence_;
+    move_sequence_.clear();
+    move_sequence_.push_back(resizer_->vt_swap_speed_move_.get());
+    move_sequence_.push_back(resizer_->size_up_move_.get());
+    const int prepass_limit
+        = std::min<int>(violating_ends.size(), 200);
+    for (int k = 0; k < prepass_limit; ++k) {
+      sta::Vertex* end = violating_ends[k].first;
+      sta::Slack end_slack = sta_->slack(end, max_);
+      if (end_slack >= setup_slack_margin) {
+        continue;
+      }
+      resizer_->journalBegin();
+      sta::Path* end_path = sta_->vertexWorstSlackPath(end, max_);
+      const bool changed = repairPath(end_path, end_slack, setup_slack_margin);
+      if (changed) {
+        estimate_parasitics_->updateParasitics();
+        sta_->findRequireds();
+        sta::Slack new_slack = sta_->slack(end, max_);
+        if (sta::fuzzyGreater(new_slack, end_slack)) {
+          resizer_->journalEnd();
+        } else {
+          resizer_->journalRestore();
+        }
+      } else {
+        resizer_->journalEnd();
+      }
+      opto_iteration++;
+    }
+    move_sequence_ = saved_sequence;
+    // Re-sort by current slack; drop endpoints already fixed.
+    std::vector<pair<sta::Vertex*, sta::Slack>> remaining;
+    remaining.reserve(violating_ends.size());
+    for (auto& vs : violating_ends) {
+      sta::Slack s = sta_->slack(vs.first, max_);
+      if (s < setup_slack_margin) {
+        remaining.emplace_back(vs.first, s);
+      }
+    }
+    std::ranges::stable_sort(
+        remaining,
+        [](const auto& a, const auto& b) { return a.second < b.second; });
+    violating_ends = std::move(remaining);
+    num_viols = violating_ends.size();
+    if (!violating_ends.empty()) {
+      min_viol_ = -violating_ends.back().second;
+      max_viol_ = -violating_ends.front().second;
+    }
+    initial_tns = sta_->totalNegativeSlack(max_);
+    prev_tns = initial_tns;
+  }
+
   for (const auto& end_original_slack : violating_ends) {
     fallback_ = false;
     sta::Vertex* end = end_original_slack.first;
