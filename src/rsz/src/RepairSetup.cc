@@ -155,6 +155,13 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
     if (!skip_buffer_removal) {
       move_sequence_.push_back(resizer_->unbuffer_move_.get());
     }
+    // Idea H: try cheap pin-swap before sizing/VT/buffering. Pin swap is
+    // zero-area and zero-leakage; if it fixes the path we save budget for
+    // harder endpoints. Also try VT-swap before size-up so we exhaust
+    // free-of-area moves first.
+    if (!skip_pin_swap) {
+      move_sequence_.push_back(resizer_->swap_pins_move_.get());
+    }
     if (!skip_vt_swap && resizer_->lib_data_->sorted_vt_categories.size() > 1) {
       move_sequence_.push_back(resizer_->vt_swap_speed_move_.get());
     }
@@ -163,9 +170,6 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
     // Disabled by default for now
     if (!skip_size_down) {
       // move_sequence_.push_back(resizer_->size_down_move_.get());
-    }
-    if (!skip_pin_swap) {
-      move_sequence_.push_back(resizer_->swap_pins_move_.get());
     }
     if (!skip_buffering) {
       move_sequence_.push_back(resizer_->buffer_move_.get());
