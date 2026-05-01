@@ -473,6 +473,26 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
         // Allow slack to increase to get out of local minima.
         // Do not update prev_end_slack so it saves the high water mark.
         decreasing_slack_passes++;
+        // Idea G: if the endpoint has made net progress versus its
+        // entry slack (escaped a local minimum), grant one stagnation
+        // reset so it gets a second runway before bailing. Only allow
+        // this once per endpoint and only early in the stagnation
+        // window so we don't loop indefinitely.
+        if (!stagnation_reset_used
+            && sta::fuzzyGreater(prev_end_slack, initial_end_slack)
+            && decreasing_slack_passes <= 3) {
+          decreasing_slack_passes = 0;
+          stagnation_reset_used = true;
+          debugPrint(logger_,
+                     RSZ,
+                     "repair_setup",
+                     2,
+                     "Stagnation reset for {}: prev_end_slack {} > "
+                     "initial_end_slack {}",
+                     end->name(network_),
+                     delayAsString(prev_end_slack, sta_, digits),
+                     delayAsString(initial_end_slack, sta_, digits));
+        }
         if (decreasing_slack_passes > decreasing_slack_max_passes_) {
           debugPrint(logger_,
                      RSZ,
