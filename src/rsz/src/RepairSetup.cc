@@ -334,11 +334,23 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
     sta::Slack prev_end_slack = end_slack;
     sta::Slack prev_worst_slack = worst_slack;
     const sta::Slack stagnation_entry_slack = end_slack;
+    const sta::Slack initial_end_slack = end_slack;
+    // Idea F: dynamic per-endpoint pass budget proportional to slack depth.
+    // Deep violators get up to ~1.5x the nominal budget; shallow violators
+    // get ~0.5x, releasing iterations for other endpoints.
+    const float depth_norm
+        = (max_viol_ > 0.0f)
+              ? std::min(1.0f,
+                         static_cast<float>(-end_slack) / max_viol_)
+              : 0.0f;
+    const int ep_max_passes
+        = std::max(1, static_cast<int>(max_passes * (0.5f + depth_norm)));
+    bool stagnation_reset_used = false;
     int pass = 1;
     int decreasing_slack_passes = 0;
     resizer_->journalBegin();
     bool journal_open = true;
-    while (pass <= max_passes) {
+    while (pass <= ep_max_passes) {
       opto_iteration++;
       if (verbose || opto_iteration == 1) {
         printProgress(opto_iteration, false, false, false, num_viols);
@@ -462,21 +474,36 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
         // Do not update prev_end_slack so it saves the high water mark.
         decreasing_slack_passes++;
         if (decreasing_slack_passes > decreasing_slack_max_passes_) {
-          // Undo changes that reduced slack.
           debugPrint(logger_,
                      RSZ,
                      "repair_setup",
                      2,
                      "decreasing slack for {} passes.",
                      decreasing_slack_passes);
-          debugPrint(logger_,
-                     RSZ,
-                     "repair_setup",
-                     2,
-                     "Restoring best end slack {} worst slack {}",
-                     delayAsString(prev_end_slack, sta_, digits),
-                     delayAsString(prev_worst_slack, sta_, digits));
-          resizer_->journalRestore();
+          // Idea E: if we made net progress versus the stagnation entry
+          // slack, commit partial gains rather than discarding them.
+          // Under skip_buffering each accepted move is cheap, so retaining
+          // sizing/VT/clone progress improves TNS_norm without slew cost.
+          if (sta::fuzzyGreater(prev_end_slack, stagnation_entry_slack)) {
+            debugPrint(logger_,
+                       RSZ,
+                       "repair_setup",
+                       2,
+                       "Committing partial progress: end slack {} > entry {}",
+                       delayAsString(prev_end_slack, sta_, digits),
+                       delayAsString(stagnation_entry_slack, sta_, digits));
+            resizer_->journalEnd();
+          } else {
+            // Undo changes that reduced slack.
+            debugPrint(logger_,
+                       RSZ,
+                       "repair_setup",
+                       2,
+                       "Restoring best end slack {} worst slack {}",
+                       delayAsString(prev_end_slack, sta_, digits),
+                       delayAsString(prev_worst_slack, sta_, digits));
+            resizer_->journalRestore();
+          }
           journal_open = false;
           // clang-format off
           debugPrint(logger_, RSZ, "repair_setup", 1, "bailing out {} decreasing"
