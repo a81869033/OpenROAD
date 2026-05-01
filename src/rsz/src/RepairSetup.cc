@@ -293,6 +293,7 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
     }
     sta::Slack prev_end_slack = end_slack;
     sta::Slack prev_worst_slack = worst_slack;
+    const sta::Slack stagnation_entry_slack = end_slack;
     int pass = 1;
     int decreasing_slack_passes = 0;
     resizer_->journalBegin();
