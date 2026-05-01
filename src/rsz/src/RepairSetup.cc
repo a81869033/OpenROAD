@@ -256,6 +256,46 @@ bool RepairSetup::repairSetup(const float setup_slack_margin,
   bool two_cons_terminations = false;
   printProgress(opto_iteration, false, false, false, num_viols);
   float fix_rate_threshold = inc_fix_rate_threshold_;
+
+  // Idea C: pre-loop global VT-swap sweep. Front-load cheap no-area VT
+  // upgrades on all critical cells *before* the per-endpoint repair loop
+  // consumes the iteration budget. Then re-sort endpoints by their
+  // post-sweep slacks so the main loop sees the truly-worst frontier.
+  if (!skip_crit_vt_swap && !skip_vt_swap
+      && resizer_->lib_data_->sorted_vt_categories.size() > 1
+      && !violating_ends.empty()) {
+    OptoParams pre_params(setup_slack_margin,
+                          verbose,
+                          skip_pin_swap,
+                          skip_gate_cloning,
+                          skip_size_down,
+                          skip_buffering,
+                          skip_buffer_removal,
+                          skip_vt_swap);
+    int pre_num_viols = num_viols;
+    if (swapVTCritCells(pre_params, pre_num_viols)) {
+      estimate_parasitics_->updateParasitics();
+      sta_->findRequireds();
+      // Refresh slacks and re-sort.
+      for (auto& ep : violating_ends) {
+        ep.second = sta_->slack(ep.first, max_);
+      }
+      std::ranges::stable_sort(
+          violating_ends,
+          [](const auto& a, const auto& b) { return a.second < b.second; });
+      // Drop endpoints already non-violating.
+      while (!violating_ends.empty()
+             && violating_ends.back().second >= setup_slack_margin) {
+        violating_ends.pop_back();
+      }
+      num_viols = violating_ends.size();
+      max_end_count = std::min(max_end_count,
+                               static_cast<int>(violating_ends.size()));
+      max_end_count = max(max_end_count, 1);
+      prev_tns = sta_->totalNegativeSlack(max_);
+    }
+  }
+
   if (!violating_ends.empty()) {
     min_viol_ = -violating_ends.back().second;
     max_viol_ = -violating_ends.front().second;
