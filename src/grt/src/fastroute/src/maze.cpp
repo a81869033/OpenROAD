@@ -2,10 +2,13 @@
 // Copyright (c) 2018-2025, The OpenROAD Authors
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <stdexcept>
 #include <set>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -16,10 +19,14 @@
 #include "odb/geom.h"
 #include "stt/SteinerTreeBuilder.h"
 #include "utl/Logger.h"
+#ifdef GRT_CUDA_OVERFLOW
+#include "../../OverflowCuda.h"
+#endif
 
 namespace grt {
 
 using utl::GRT;
+using Clock = std::chrono::steady_clock;
 
 static int parent_index(int i)
 {
@@ -1997,6 +2004,58 @@ int FastRouteCore::getOverflow2Dmaze(int* maxOverflow, int* tUsage)
   // check 2D edges for invalid usage values
   check2DEdgesUsage();
 
+  if (routeOverflowGpuRequested()) {
+    if (logger_->debugCheck(GRT, "congestion2D", 1)) {
+      throw std::runtime_error(
+          "EVAL_ACCEL=gpu route overflow reduction does not support "
+          "congestion2D debug logging.");
+    }
+#ifdef GRT_CUDA_OVERFLOW
+    std::vector<int> capacities;
+    std::vector<double> usages;
+    capacities.reserve(graph2d_.getUsedGridsH().size()
+                       + graph2d_.getUsedGridsV().size());
+    usages.reserve(capacities.capacity());
+    for (const auto& [x, y] : graph2d_.getUsedGridsH()) {
+      capacities.push_back(graph2d_.getCapH(x, y));
+      usages.push_back(graph2d_.getUsageH(x, y));
+    }
+    for (const auto& [x, y] : graph2d_.getUsedGridsV()) {
+      capacities.push_back(graph2d_.getCapV(x, y));
+      usages.push_back(graph2d_.getUsageV(x, y));
+    }
+
+    int total_usage_cuda = 0;
+    std::string cuda_error;
+    const auto start = Clock::now();
+    const bool ok = computeRouteOverflowCuda(capacities,
+                                             usages,
+                                             total_overflow_,
+                                             *maxOverflow,
+                                             total_usage_cuda,
+                                             cuda_error);
+    const auto end = Clock::now();
+    route_overflow_cuda_calls_++;
+    route_overflow_cuda_time_ms_ += std::chrono::duration<double, std::milli>(
+                                        end - start)
+                                        .count();
+    if (!ok) {
+      route_overflow_cuda_failed_ = true;
+      throw std::runtime_error("CUDA route overflow reduction failed: "
+                               + cuda_error);
+    }
+    route_overflow_cuda_used_ = true;
+    *tUsage = total_usage_cuda;
+    ahth_ = total_usage_cuda > 800000 ? 30 : 20;
+    return total_overflow_;
+#else
+    route_overflow_cuda_failed_ = true;
+    throw std::runtime_error(
+        "EVAL_ACCEL=gpu requested FastRoute CUDA overflow reduction, but "
+        "OpenROAD was not built with GRT_CUDA_OVERFLOW.");
+#endif
+  }
+
   int total_usage = 0;
   for (const auto& [x, y] : graph2d_.getUsedGridsH()) {
     total_usage += graph2d_.getUsageH(x, y);
@@ -2061,6 +2120,57 @@ int FastRouteCore::getOverflow2D(int* maxOverflow)
 {
   // check 2D edges for invalid usage values
   check2DEdgesUsage();
+
+  if (routeOverflowGpuRequested()) {
+    if (logger_->debugCheck(GRT, "congestion2D", 1)) {
+      throw std::runtime_error(
+          "EVAL_ACCEL=gpu route overflow reduction does not support "
+          "congestion2D debug logging.");
+    }
+#ifdef GRT_CUDA_OVERFLOW
+    std::vector<int> capacities;
+    std::vector<double> usages;
+    capacities.reserve(graph2d_.getUsedGridsH().size()
+                       + graph2d_.getUsedGridsV().size());
+    usages.reserve(capacities.capacity());
+    for (const auto& [x, y] : graph2d_.getUsedGridsH()) {
+      capacities.push_back(graph2d_.getCapH(x, y));
+      usages.push_back(graph2d_.getEstUsageH(x, y));
+    }
+    for (const auto& [x, y] : graph2d_.getUsedGridsV()) {
+      capacities.push_back(graph2d_.getCapV(x, y));
+      usages.push_back(graph2d_.getEstUsageV(x, y));
+    }
+
+    int total_usage_cuda = 0;
+    std::string cuda_error;
+    const auto start = Clock::now();
+    const bool ok = computeRouteOverflowCuda(capacities,
+                                             usages,
+                                             total_overflow_,
+                                             *maxOverflow,
+                                             total_usage_cuda,
+                                             cuda_error);
+    const auto end = Clock::now();
+    route_overflow_cuda_calls_++;
+    route_overflow_cuda_time_ms_ += std::chrono::duration<double, std::milli>(
+                                        end - start)
+                                        .count();
+    if (!ok) {
+      route_overflow_cuda_failed_ = true;
+      throw std::runtime_error("CUDA route overflow reduction failed: "
+                               + cuda_error);
+    }
+    route_overflow_cuda_used_ = true;
+    ahth_ = total_usage_cuda > 800000 ? 30 : 20;
+    return total_overflow_;
+#else
+    route_overflow_cuda_failed_ = true;
+    throw std::runtime_error(
+        "EVAL_ACCEL=gpu requested FastRoute CUDA overflow reduction, but "
+        "OpenROAD was not built with GRT_CUDA_OVERFLOW.");
+#endif
+  }
 
   // get overflow
   int H_overflow = 0;

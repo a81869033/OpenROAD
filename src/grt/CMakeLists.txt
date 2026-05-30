@@ -6,6 +6,7 @@ include("openroad")
 project(grt)
 
 find_package(OpenMP REQUIRED)
+find_package(CUDAToolkit QUIET)
 
 add_subdirectory(src/fastroute)
 add_subdirectory(src/cugr)
@@ -45,6 +46,29 @@ target_link_libraries(grt_lib
     Boost::boost
     OpenMP::OpenMP_CXX
 )
+
+if (CUDAToolkit_FOUND)
+  enable_language(CUDA)
+  target_sources(grt_lib
+    PRIVATE
+      src/OverflowCuda.cu
+  )
+  target_link_libraries(grt_lib
+    CUDA::cudart
+  )
+  target_compile_definitions(grt_lib
+    PUBLIC
+      GRT_CUDA_OVERFLOW
+  )
+  target_compile_definitions(FastRoute4.1
+    PRIVATE
+      GRT_CUDA_OVERFLOW
+  )
+  target_compile_definitions(grt
+    PRIVATE
+      GRT_CUDA_OVERFLOW
+  )
+endif()
 
 target_sources(grt
   PRIVATE

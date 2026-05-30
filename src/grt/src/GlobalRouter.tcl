@@ -140,6 +140,32 @@ proc set_global_routing_random { args } {
   grt::set_perturbation_amount $perturbation
 }
 
+sta::define_cmd_args "report_gpu_gr_overflow" {[-verbose_grid] [-backend backend]}
+
+proc report_gpu_gr_overflow { args } {
+  sta::parse_key_args "report_gpu_gr_overflow" args \
+    keys {-backend} \
+    flags {-verbose_grid}
+  sta::check_argc_eq0 "report_gpu_gr_overflow" $args
+
+  set backend "auto"
+  if { [info exists keys(-backend)] } {
+    set backend $keys(-backend)
+  }
+  if { $backend != "auto" && $backend != "gpu" && $backend != "cpu" } {
+    utl::error GRT 3003 "report_gpu_gr_overflow -backend must be cpu, gpu, or auto."
+  }
+
+  if { ![ord::db_has_tech] } {
+    utl::error GRT 3000 "Missing dbTech."
+  }
+  if { [ord::get_db_block] == "NULL" } {
+    utl::error GRT 3001 "Missing dbBlock."
+  }
+
+  grt::report_gpu_gr_overflow [info exists flags(-verbose_grid)] $backend
+}
+
 sta::define_cmd_args "global_route" {[-guide_file out_file] \
                                   [-congestion_iterations iterations] \
                                   [-congestion_report_file file_name] \
