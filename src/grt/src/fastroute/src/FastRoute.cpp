@@ -4,10 +4,13 @@
 #include "FastRoute.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <memory>
+#include <string>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
@@ -24,6 +27,28 @@
 namespace grt {
 
 using utl::GRT;
+using ProfileClock = std::chrono::steady_clock;
+
+bool routeProfileEnabled()
+{
+  const char* profile = std::getenv("GRT_ROUTE_PROFILE");
+  return profile != nullptr && std::string(profile) == "1";
+}
+
+bool aggressiveEvalAccelEnabled()
+{
+  const char* accel = std::getenv("EVAL_ACCEL");
+  return accel != nullptr && std::string(accel) == "gpu_aggressive";
+}
+
+std::string aggressiveEvalMode()
+{
+  const char* mode = std::getenv("GRT_AGGRESSIVE_MODE");
+  if (mode == nullptr || std::string(mode).empty()) {
+    return "skip_short_3d_maze";
+  }
+  return mode;
+}
 
 FastRouteCore::FastRouteCore(odb::dbDatabase* db,
                              utl::Logger* log,
@@ -73,6 +98,49 @@ FastRouteCore::FastRouteCore(odb::dbDatabase* db,
 FastRouteCore::~FastRouteCore()
 {
   clearNets();
+}
+
+bool FastRouteCore::routeOverflowGpuRequested() const
+{
+  const char* accel = std::getenv("EVAL_ACCEL");
+  if (accel == nullptr) {
+    return false;
+  }
+  const std::string accel_value(accel);
+  return accel_value == "gpu" || accel_value == "gpu_aggressive";
+}
+
+void FastRouteCore::resetRouteOverflowGpuStats()
+{
+  route_overflow_cuda_calls_ = 0;
+  route_overflow_cuda_time_ms_ = 0.0;
+  route_overflow_cuda_used_ = false;
+  route_overflow_cuda_failed_ = false;
+}
+
+void FastRouteCore::reportRouteOverflowGpuStats() const
+{
+  const bool requested = routeOverflowGpuRequested();
+  logger_->report("grt_route_overflow_backend_requested: {}",
+                  requested ? "gpu" : "cpu");
+  logger_->report("grt_route_overflow_backend: {}",
+                  route_overflow_cuda_used_ ? "gpu" : "cpu");
+  logger_->report("grt_route_overflow_cuda_calls: {}",
+                  route_overflow_cuda_calls_);
+  logger_->report("grt_route_overflow_cuda_time_ms: {:.3f}",
+                  route_overflow_cuda_time_ms_);
+  if (requested && !route_overflow_cuda_used_) {
+    logger_->error(GRT,
+                   3004,
+                   "EVAL_ACCEL=gpu requested FastRoute CUDA overflow "
+                   "reduction, but no CUDA reduction ran.");
+  }
+  if (requested && route_overflow_cuda_failed_) {
+    logger_->error(GRT,
+                   3005,
+                   "EVAL_ACCEL=gpu requested FastRoute CUDA overflow "
+                   "reduction, but at least one CUDA reduction failed.");
+  }
 }
 
 void FastRouteCore::clear()
@@ -1330,6 +1398,7 @@ NetRouteMap FastRouteCore::run()
     return getRoutes();
   }
 
+  resetRouteOverflowGpuStats();
   graph2d_.clearUsed();
   preProcessTechLayers();
 
@@ -1375,16 +1444,31 @@ NetRouteMap FastRouteCore::run()
   int long_edge_len = 40;
   int short_edge_len = 12;
   const int soft_ndr_overflow_th = 10000;
+  const bool route_profile = routeProfileEnabled();
+  auto route_profile_last = ProfileClock::now();
+  auto report_route_profile = [&](const char* stage) {
+    if (!route_profile) {
+      return;
+    }
+    const auto now = ProfileClock::now();
+    logger_->report("GRT_ROUTE_PROFILE {:<32} {:.6f}",
+                    stage,
+                    std::chrono::duration<double>(now - route_profile_last)
+                        .count());
+    route_profile_last = now;
+  };
 
   // call FLUTE to generate RSMT and break the nets into segments (2-pin nets)
   via_cost_ = 0;
   gen_brk_RSMT(false, false, false, false, noADJ);
+  report_route_profile("gen_brk_RSMT_initial");
   if (logger_->debugCheck(GRT, "grtSteps", 1)) {
     logger_->report("After RSMT");
   }
 
   // First time L routing
   routeLAll(true);
+  report_route_profile("routeLAll_initial");
   if (logger_->debugCheck(GRT, "grtSteps", 1)) {
     logger_->report("After routeLAll");
   }
@@ -1392,6 +1476,7 @@ NetRouteMap FastRouteCore::run()
   // Congestion-driven rip-up and reroute L
   gen_brk_RSMT(true, true, true, false, noADJ);
   getOverflow2D(&maxOverflow);
+  report_route_profile("gen_brk_RSMT_congestion");
   if (logger_->debugCheck(GRT, "grtSteps", 1)) {
     logger_->report("After congestion-driven RSMT");
   }
@@ -1399,12 +1484,14 @@ NetRouteMap FastRouteCore::run()
   // New rip-up and reroute L via-guided
   newrouteLAll(false, true);
   getOverflow2D(&maxOverflow);
+  report_route_profile("newrouteLAll_via_guided");
   if (logger_->debugCheck(GRT, "grtSteps", 1)) {
     logger_->report("After newRouteLAll");
   }
 
   // Rip-up and reroute using spiral route
   spiralRouteAll();
+  report_route_profile("spiralRouteAll");
   if (logger_->debugCheck(GRT, "grtSteps", 1)) {
     logger_->report("After spiralRouteAll");
   }
@@ -1412,6 +1499,7 @@ NetRouteMap FastRouteCore::run()
   // Rip-up a tree edge according to its ripup type and Z-route it
   newrouteZAll(10);
   int past_cong = getOverflow2D(&maxOverflow);
+  report_route_profile("newrouteZAll");
 
   if (logger_->debugCheck(GRT, "grtSteps", 1)) {
     logger_->report("After newRouteZAll");
@@ -1445,6 +1533,7 @@ NetRouteMap FastRouteCore::run()
     routeMonotonicAll(newTH, enlarge_, logistic_coef);
 
     past_cong = getOverflow2Dmaze(&maxOverflow, &tUsage);
+    report_route_profile("routeMonotonicAll_LV");
 
     enlarge_ += 5;
     newTH -= 5;
@@ -1480,6 +1569,7 @@ NetRouteMap FastRouteCore::run()
   }
 
   SaveLastRouteLen();
+  report_route_profile("pre_overflow_iterations");
 
   const int max_overflow_increases = 25;
 
@@ -1572,9 +1662,11 @@ NetRouteMap FastRouteCore::run()
                   L,
                   cost_params,
                   slack_th);
+    report_route_profile("mazeRouteMSMD_main");
 
     int last_cong = past_cong;
     past_cong = getOverflow2Dmaze(&maxOverflow, &tUsage);
+    report_route_profile("overflow2Dmaze_main");
 
     if (minofl > past_cong) {
       minofl = past_cong;
@@ -1608,8 +1700,10 @@ NetRouteMap FastRouteCore::run()
                       L,
                       cost_params,
                       slack_th);
+        report_route_profile("mazeRouteMSMD_low_overflow");
         last_cong = past_cong;
         past_cong = getOverflow2Dmaze(&maxOverflow, &tUsage);
+        report_route_profile("overflow2Dmaze_low_overflow");
 
         graph2d_.str_accu(12);
         L = 1;
@@ -1657,8 +1751,10 @@ NetRouteMap FastRouteCore::run()
                       L,
                       cost_params,
                       slack_th);
+        report_route_profile("mazeRouteMSMD_best_route");
         last_cong = past_cong;
         past_cong = getOverflow2Dmaze(&maxOverflow, &tUsage);
+        report_route_profile("overflow2Dmaze_best_route");
         if (past_cong < last_cong) {
           copyRS();
           bmfl = past_cong;
@@ -1798,8 +1894,10 @@ NetRouteMap FastRouteCore::run()
   removeLoops();
 
   getOverflow2Dmaze(&maxOverflow, &tUsage);
+  report_route_profile("post_overflow_cleanup");
 
   layerAssignment();
+  report_route_profile("layerAssignment");
 
   if (logger_->debugCheck(GRT, "grtSteps", 1)) {
     getOverflow3D();
@@ -1818,8 +1916,25 @@ NetRouteMap FastRouteCore::run()
       short_edge_len = BIG_INT;
     }
 
-    mazeRouteMSMDOrder3D(enlarge_, 0, long_edge_len);
-    mazeRouteMSMDOrder3D(enlarge_, 0, short_edge_len);
+    if (aggressiveEvalAccelEnabled()
+        && aggressiveEvalMode() == "skip_all_3d_maze") {
+      logger_->report("grt_aggressive_skip_final_3d_maze: all");
+    } else if (aggressiveEvalAccelEnabled()
+               && aggressiveEvalMode() == "skip_short_3d_maze") {
+      mazeRouteMSMDOrder3D(enlarge_, 0, long_edge_len);
+      report_route_profile("mazeRouteMSMDOrder3D_long");
+      logger_->report("grt_aggressive_skip_final_3d_maze: short");
+    } else if (aggressiveEvalAccelEnabled()
+               && aggressiveEvalMode() == "skip_long_3d_maze") {
+      logger_->report("grt_aggressive_skip_final_3d_maze: long");
+      mazeRouteMSMDOrder3D(enlarge_, 0, short_edge_len);
+      report_route_profile("mazeRouteMSMDOrder3D_short");
+    } else {
+      mazeRouteMSMDOrder3D(enlarge_, 0, long_edge_len);
+      report_route_profile("mazeRouteMSMDOrder3D_long");
+      mazeRouteMSMDOrder3D(enlarge_, 0, short_edge_len);
+      report_route_profile("mazeRouteMSMDOrder3D_short");
+    }
   }
 
   // Disable estimate parasitics for grt incremental steps with resistance-aware
@@ -1836,6 +1951,7 @@ NetRouteMap FastRouteCore::run()
   const int numVia = threeDVIA();
   checkRoute3D();
   ensurePinCoverage();
+  report_route_profile("final_3D_checks");
 
   logger_->metric("global_route__vias", numVia);
   if (verbose_) {
@@ -1853,7 +1969,9 @@ NetRouteMap FastRouteCore::run()
     }
   }
 
+  reportRouteOverflowGpuStats();
   NetRouteMap routes = getRoutes();
+  report_route_profile("getRoutes");
   net_ids_.clear();
   return routes;
 }
