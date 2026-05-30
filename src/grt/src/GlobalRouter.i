@@ -8,6 +8,16 @@
 #include "FastRouteRenderer.h"
 #include "ord/OpenRoad.hh"
 #include "sta/Liberty.hh"
+#ifdef GRT_CUDA_OVERFLOW
+#include "OverflowCuda.h"
+#endif
+
+#include <algorithm>
+#include <iomanip>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace ord {
 // Defined in OpenRoad.i
@@ -284,6 +294,152 @@ void read_segments(const char* file_name)
 void write_pin_locations(const char* file_name)
 {
   getGlobalRouter()->writePinLocations(file_name);
+}
+
+void report_gpu_gr_overflow(bool verbose_grid, const char* backend_arg)
+{
+  const std::string requested_backend
+      = backend_arg != nullptr ? backend_arg : "auto";
+  const bool require_gpu = requested_backend == "gpu";
+  const bool force_cpu = requested_backend == "cpu";
+  if (requested_backend != "auto" && requested_backend != "gpu"
+      && requested_backend != "cpu") {
+    throw std::runtime_error(
+        "report_gpu_gr_overflow backend must be cpu, gpu, or auto.");
+  }
+
+  auto* router = getGlobalRouter();
+  auto* db = router->db();
+  if (db == nullptr || db->getChip() == nullptr
+      || db->getChip()->getBlock() == nullptr) {
+    return;
+  }
+
+  auto* block = db->getChip()->getBlock();
+  auto* gcell_grid = block->getGCellGrid();
+  auto* tech = block->getTech();
+  if (gcell_grid == nullptr || tech == nullptr) {
+    return;
+  }
+
+  std::vector<odb::dbTechLayer*> layers;
+  for (auto* layer : tech->getLayers()) {
+    if (layer->getRoutingLevel() > 0) {
+      layers.push_back(layer);
+    }
+  }
+
+  std::vector<int> grid_x;
+  std::vector<int> grid_y;
+  gcell_grid->getGridX(grid_x);
+  gcell_grid->getGridY(grid_y);
+
+  const size_t x_count = grid_x.size();
+  const size_t y_count = grid_y.size();
+  const size_t cell_count = x_count * y_count;
+  std::vector<float> capacities(cell_count, 0.0F);
+  std::vector<float> usages(cell_count, 0.0F);
+
+  for (uint32_t x = 0; x < x_count; ++x) {
+    for (uint32_t y = 0; y < y_count; ++y) {
+      const size_t index = x * y_count + y;
+      for (auto* layer : layers) {
+        capacities[index] += gcell_grid->getCapacity(layer, x, y);
+        usages[index] += gcell_grid->getUsage(layer, x, y);
+      }
+    }
+  }
+
+  bool used_cuda = false;
+  std::string fallback_reason;
+  double total_overflow = 0.0;
+  float max_overflow = 0.0F;
+  std::vector<float> congestions;
+  std::vector<float> overflows;
+#ifdef GRT_CUDA_OVERFLOW
+  if (!force_cpu) {
+    std::string cuda_error;
+    if (verbose_grid) {
+      used_cuda = computeOverflowCuda(
+          capacities, usages, congestions, overflows, cuda_error);
+    } else {
+      used_cuda = computeOverflowSummaryCuda(
+          capacities, usages, total_overflow, max_overflow, cuda_error);
+    }
+    if (!used_cuda && !cuda_error.empty()) {
+      fallback_reason = cuda_error;
+      if (require_gpu) {
+        throw std::runtime_error("CUDA overflow analysis failed: "
+                                 + cuda_error);
+      }
+      std::cerr << "[WARNING GRT-3002] CUDA overflow analysis fallback: "
+                << cuda_error << std::endl;
+    }
+  }
+#else
+  if (require_gpu) {
+    throw std::runtime_error(
+        "CUDA overflow analysis requested, but OpenROAD was not built with "
+        "GRT_CUDA_OVERFLOW.");
+  }
+  if (!force_cpu) {
+    fallback_reason = "OpenROAD was not built with GRT_CUDA_OVERFLOW";
+  }
+#endif
+
+  if (!used_cuda) {
+    if (verbose_grid) {
+      congestions.resize(cell_count);
+      overflows.resize(cell_count);
+    }
+    for (size_t index = 0; index < cell_count; ++index) {
+      const float capacity = capacities[index];
+      const float usage = usages[index];
+      const float overflow = usage - capacity;
+      const float clamped_overflow = overflow > 0.0F ? overflow : 0.0F;
+      total_overflow += clamped_overflow;
+      max_overflow = std::max(max_overflow, clamped_overflow);
+      if (verbose_grid) {
+        congestions[index]
+            = capacity > 0.0F ? (usage * 100.0F) / capacity : 0.0F;
+        overflows[index] = clamped_overflow;
+      }
+    }
+  }
+
+  if (used_cuda && verbose_grid) {
+    for (float overflow : overflows) {
+      total_overflow += overflow;
+      max_overflow = std::max(max_overflow, overflow);
+    }
+  }
+
+  std::cout << std::setprecision(12);
+  std::cout << "gr_overflow_backend_requested: " << requested_backend
+            << std::endl;
+  std::cout << "gr_overflow_backend: " << (used_cuda ? "gpu" : "cpu")
+            << std::endl;
+  if (!used_cuda && !fallback_reason.empty()) {
+    std::cout << "gr_overflow_fallback_reason: " << fallback_reason
+              << std::endl;
+  }
+  std::cout << "gpu_gr_overflow_accelerated: " << (used_cuda ? 1 : 0)
+            << std::endl;
+  if (!verbose_grid) {
+    std::cout << "max_gr_overflow: " << max_overflow << std::endl;
+    std::cout << "total_gr_overflow: " << total_overflow << std::endl;
+    return;
+  }
+
+  std::cout << "Start Global Routing Results Analysis ..." << std::endl;
+  for (uint32_t x = 0; x < x_count; ++x) {
+    for (uint32_t y = 0; y < y_count; ++y) {
+      const size_t index = x * y_count + y;
+      std::cout << x << " " << y << " " << capacities[index] << " "
+                << usages[index] << " " << congestions[index] << std::endl;
+    }
+  }
+  std::cout << "End Global Routing Results Analysis ..." << std::endl;
 }
 
 odb::dbObject* iterm_to_object(odb::dbITerm* iterm)
