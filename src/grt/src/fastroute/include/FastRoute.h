@@ -117,6 +117,9 @@ class FastRouteCore
   void mergeNet(odb::dbNet* removed_net, odb::dbNet* preserved_net);
   void clearNetRoute(odb::dbNet* db_net);
   void clearNetsToRoute() { net_ids_.clear(); }
+  bool routeOverflowGpuRequested() const;
+  void resetRouteOverflowGpuStats();
+  void reportRouteOverflowGpuStats() const;
   void initEdges();
   void init3DEdges();
   void initLowerBoundCapacities();
@@ -651,6 +654,10 @@ class FastRouteCore
   int num_layers_;
   int total_overflow_;  // total # overflow
   bool has_2D_overflow_;
+  int route_overflow_cuda_calls_ = 0;
+  double route_overflow_cuda_time_ms_ = 0.0;
+  bool route_overflow_cuda_used_ = false;
+  bool route_overflow_cuda_failed_ = false;
   int grid_hv_;
   bool verbose_;
   float critical_nets_percentage_;
